@@ -199,6 +199,9 @@ class Catalog:
     def open_readwrite(self) -> sqlite3.Connection:
         con = sqlite3.connect(str(self.path), isolation_level=None, timeout=5)
         con.execute("PRAGMA foreign_keys=OFF")
+        # Names are compared in NFC form everywhere in this tool, but the catalog may hold them
+        # decomposed (NFD), as macOS often writes accented letters. NFC() lets SQL compare the same way.
+        con.create_function("NFC", 1, lambda v: nfc(v) if isinstance(v, str) else v, deterministic=True)
         return con
 
     @staticmethod

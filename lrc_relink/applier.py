@@ -26,7 +26,7 @@ import sqlite3
 from pathlib import Path
 
 from . import planner
-from .catalog import Catalog, CatalogError, mount_point, new_global_id, new_ids, timestamp
+from .catalog import Catalog, CatalogError, mount_point, new_global_id, new_ids, nfc, timestamp
 
 COUNTS = {
     "photos": "SELECT COUNT(*) FROM Adobe_images",
@@ -82,7 +82,7 @@ def _create_root(con: sqlite3.Connection, catalog: Catalog, path: str, log: dict
 
 def _folder_row(con: sqlite3.Connection, root_id: int, path: str, log: dict) -> int:
     """The catalog folder for (root, path), adding it and any missing parent folders like Lightroom does."""
-    row = con.execute("SELECT id_local FROM AgLibraryFolder WHERE rootFolder=? AND pathFromRoot=?", (root_id, path)).fetchone()
+    row = con.execute("SELECT id_local FROM AgLibraryFolder WHERE rootFolder=? AND NFC(pathFromRoot)=?", (root_id, nfc(path))).fetchone()
     if row:
         return row[0]
     parent = os.path.dirname(path.rstrip("/"))
@@ -189,7 +189,7 @@ def apply(
                 name = os.path.basename(ru.new_path.rstrip("/"))
                 old = con.execute("SELECT name, relativePathFromCatalog FROM AgLibraryRootFolder WHERE id_local=?", (ru.root_id,)).fetchone()
                 con.execute(
-                    "UPDATE AgLibraryRootFolder SET absolutePath=?, name=?, relativePathFromCatalog=? WHERE id_local=? AND absolutePath=?",
+                    "UPDATE AgLibraryRootFolder SET absolutePath=?, name=?, relativePathFromCatalog=? WHERE id_local=? AND NFC(absolutePath)=?",
                     (ru.new_path, name, _relative_from_catalog(catalog, ru.new_path), ru.root_id, ru.old_path),
                 )
                 log["root_updates"].append({"id": ru.root_id, "old_path": ru.old_path, "new_path": ru.new_path,
@@ -197,7 +197,7 @@ def apply(
             for m in opt.moves:
                 root_id = m.new_root_id if m.new_root_id is not None else new_root_ids[m.new_root_path]
                 cur = con.execute(
-                    "UPDATE AgLibraryFolder SET rootFolder=?, pathFromRoot=? WHERE id_local=? AND rootFolder=? AND pathFromRoot=?",
+                    "UPDATE AgLibraryFolder SET rootFolder=?, pathFromRoot=? WHERE id_local=? AND rootFolder=? AND NFC(pathFromRoot)=?",
                     (root_id, m.new_path, m.folder_id, m.old_root_id, m.old_path),
                 )
                 if cur.rowcount != 1:
@@ -231,11 +231,11 @@ def apply(
                         name = f"{fm.new_base}.{fm.new_ext}" if fm.new_ext else fm.new_base
                         cur = con.execute(
                             """UPDATE AgLibraryFile SET folder=?, baseName=?, extension=?, idx_filename=?, lc_idx_filename=?,
-                               lc_idx_filenameExtension=? WHERE id_local=? AND folder=? AND baseName=? AND extension=?""",
+                               lc_idx_filenameExtension=? WHERE id_local=? AND folder=? AND NFC(baseName)=? AND NFC(extension)=?""",
                             (folder_id, fm.new_base, fm.new_ext, name, name.lower(), fm.new_ext.lower(),
                              fm.file_id, fm.folder_id, fm.old_base, fm.old_ext))
                     else:
-                        cur = con.execute("UPDATE AgLibraryFile SET folder=? WHERE id_local=? AND folder=? AND baseName=? AND extension=?",
+                        cur = con.execute("UPDATE AgLibraryFile SET folder=? WHERE id_local=? AND folder=? AND NFC(baseName)=? AND NFC(extension)=?",
                                           (folder_id, fm.file_id, fm.folder_id, fm.old_base, fm.old_ext))
                 except sqlite3.IntegrityError:
                     raise CatalogError(f"The catalog already has a photo at {fm.new_full}; nothing was written.") from None
@@ -254,10 +254,10 @@ def apply(
             changed = {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)}
             raise CatalogError(f"Unexpected change in catalog counts {changed}; nothing was written.")
         for mv in log["folder_moves"]:
-            if _resolve(con, mv["folder_id"]) != mv["new_full"]:
+            if nfc(_resolve(con, mv["folder_id"]) or "") != nfc(mv["new_full"]):
                 raise CatalogError(f"{mv['old_full']} would not resolve to {mv['new_full']}; nothing was written.")
         for fm in log["file_moves"]:
-            if _file_path(con, fm["file_id"]) != fm["new_full"]:
+            if nfc(_file_path(con, fm["file_id"]) or "") != nfc(fm["new_full"]):
                 raise CatalogError(f"{fm['old_full']} would not resolve to {fm['new_full']}; nothing was written.")
         con.execute("COMMIT")
     except Exception:
@@ -369,11 +369,11 @@ def undo(catalog: Catalog, log_path: str) -> dict:
                 idx, lc_idx, lc_ext = fm["old_idx"]
                 cur = con.execute(
                     """UPDATE AgLibraryFile SET folder=?, baseName=?, extension=?, idx_filename=?, lc_idx_filename=?,
-                       lc_idx_filenameExtension=? WHERE id_local=? AND folder=? AND baseName=? AND extension=?""",
+                       lc_idx_filenameExtension=? WHERE id_local=? AND folder=? AND NFC(baseName)=? AND NFC(extension)=?""",
                     (fm["old_folder_id"], fm["old_base"], fm["old_ext"], idx, lc_idx, lc_ext,
                      fm["file_id"], fm["new_folder_id"], fm["new_base"], fm["new_ext"]))
             else:
-                cur = con.execute("UPDATE AgLibraryFile SET folder=? WHERE id_local=? AND folder=? AND baseName=? AND extension=?",
+                cur = con.execute("UPDATE AgLibraryFile SET folder=? WHERE id_local=? AND folder=? AND NFC(baseName)=? AND NFC(extension)=?",
                                   (fm["old_folder_id"], fm["file_id"], fm["new_folder_id"], fm["new_base"], fm["new_ext"]))
             if cur.rowcount == 1:
                 reverted += 1
@@ -381,7 +381,7 @@ def undo(catalog: Catalog, log_path: str) -> dict:
                 skipped.append(f"Photo {fm['new_full']} was changed in Lightroom since; left as it is.")
         for m in log["folder_moves"]:
             cur = con.execute(
-                "UPDATE AgLibraryFolder SET rootFolder=?, pathFromRoot=? WHERE id_local=? AND rootFolder=? AND pathFromRoot=?",
+                "UPDATE AgLibraryFolder SET rootFolder=?, pathFromRoot=? WHERE id_local=? AND rootFolder=? AND NFC(pathFromRoot)=?",
                 (m["old_root_id"], m["old_path"], m["folder_id"], m["new_root_id"], m["new_path"]),
             )
             if cur.rowcount == 1:
@@ -390,13 +390,13 @@ def undo(catalog: Catalog, log_path: str) -> dict:
                 skipped.append(f"{m['new_full']} was changed in Lightroom since; left as it is.")
         for r in log["root_updates"]:
             con.execute(
-                "UPDATE AgLibraryRootFolder SET absolutePath=?, name=?, relativePathFromCatalog=? WHERE id_local=? AND absolutePath=?",
+                "UPDATE AgLibraryRootFolder SET absolutePath=?, name=?, relativePathFromCatalog=? WHERE id_local=? AND NFC(absolutePath)=?",
                 (r["old_path"], r["old_name"], r["old_relative"], r["id"], r["new_path"]),
             )
         # folders this relink added, deepest first, unless Lightroom has put something in them since
         for fc in sorted(log.get("folders_created", []), key=lambda x: -len(x["path"])):
             files = con.execute("SELECT COUNT(*) FROM AgLibraryFile WHERE folder=?", (fc["id"],)).fetchone()[0]
-            below = con.execute("SELECT COUNT(*) FROM AgLibraryFolder WHERE rootFolder=? AND id_local<>? AND substr(pathFromRoot, 1, ?)=?",
+            below = con.execute("SELECT COUNT(*) FROM AgLibraryFolder WHERE rootFolder=? AND id_local<>? AND substr(NFC(pathFromRoot), 1, ?)=?",
                                 (fc["root_id"], fc["id"], len(fc["path"]), fc["path"])).fetchone()[0]
             if files == 0 and below == 0:
                 con.execute("DELETE FROM AgLibraryFolder WHERE id_local=?", (fc["id"],))

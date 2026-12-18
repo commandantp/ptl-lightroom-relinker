@@ -327,3 +327,29 @@ class MovedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecomposedMovedTest(unittest.TestCase):
+    setUp, tearDown, scan, undo_last = MovedTest.setUp, MovedTest.tearDown, MovedTest.scan, MovedTest.undo_last
+    """Catalog names stored decomposed (NFD), disk names composed (NFC): folder and photo moves must still apply."""
+
+    def test_moved_photos_with_decomposed_names(self):
+        import unicodedata
+        D = lambda s: unicodedata.normalize("NFD", s)
+        fx = self.fx
+        proj, f1, f2 = "GāzeLV", "Bērnu-1.dng", "Bērnu-2.dng"
+        fx.folder("SSD", D(f"{proj}/Photos/RAW/"), [D("s3.jpg")])
+        fx.folder("SSD", D(f"{proj}/Photos/RAW/{proj}/Photos/RAW/"), [D(f1), D(f2)])
+        fx.disk(f"Archive/{proj}/Photos/RAW", [f1, f2])
+        fx.done()
+        res = self.scan()
+        it = next(i for i in res.items if unicodedata.normalize("NFC", i.label) == proj)
+        o = it.option(None)
+        self.assertEqual(o.moved_found, 2)
+        appr = [{"key": it.key, "destination": o.destination, "status": o.status, "renamed": False, "moved": o.moved_found}]
+        out = applier.apply(fx.catalog, appr, self.src, self.dst, res.mtime, res.size)
+        self.assertEqual((out["integrity"], out["photos_moved"], out["files_expected_after"]), ("ok", 2, 2))
+        if sys.platform == "darwin":   # APFS/HFS+ treat NFC and NFD names as the same file; Linux file systems don't
+            self.assertEqual(out["files_found_after"], 2)
+        u = self.undo_last()
+        self.assertEqual(u["integrity"], "ok")
