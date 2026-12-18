@@ -253,3 +253,47 @@ class EngineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecomposedNamesTest(unittest.TestCase):
+    """Catalogs written on macOS can store accented names decomposed (NFD), e.g. 'GāzeLV' as 'Ga' + U+0304 + 'zeLV'."""
+
+    def test_relink_folder_stored_decomposed(self):
+        import unicodedata
+        fx = Fixture()
+        try:
+            nfc_name, nfd_name = "GāzeLV", unicodedata.normalize("NFD", "GāzeLV")
+            self.assertNotEqual(nfc_name, nfd_name)
+            # on disk (archive): composed name; in the catalog (SSD, missing): decomposed name
+            d = Path(fx.vol) / "Archive" / nfc_name
+            d.mkdir(parents=True)
+            (d / "g1.ARW").write_text("x")
+            con = sqlite3.connect(fx.cat_path)
+            fid = fx.id()
+            con.execute("INSERT INTO AgLibraryFolder (id_local,id_global,pathFromRoot,rootFolder) VALUES (?,?,?,?)",
+                        (fid, f"F{fid}", nfd_name + "/", fx.roots["SSD"]))
+            file_id = fx.id()
+            con.execute("INSERT INTO AgLibraryFile (id_local,id_global,baseName,extension,folder,lc_idx_filename) VALUES (?,?,?,?,?,?)",
+                        (file_id, f"FI{file_id}", "g1", "ARW", fid, "g1.arw"))
+            con.execute("INSERT INTO Adobe_images VALUES (?,?,NULL,?)", (fx.id(), f"I{file_id}", file_id))
+            con.execute("UPDATE Adobe_variablesTable SET value=? WHERE name='Adobe_entityIDCounter'", (float(fx.next_id),))
+            con.commit(); con.close()
+
+            src, dst = [f"{fx.vol}SSD/"], [f"{fx.vol}Archive/"]
+            res = planner.scan(fx.catalog, src, dst)
+            it = next(i for i in res.items if unicodedata.normalize("NFC", i.label) == nfc_name)
+            self.assertEqual(it.status, "ready")
+            opt = it.option(None)
+            out = applier.apply(fx.catalog, [{"key": it.key, "destination": opt.destination, "status": opt.status}],
+                                src, dst, res.mtime, res.size)
+            self.assertEqual(out["integrity"], "ok")
+            self.assertEqual(out["files_found_after"], out["files_expected_after"])
+            snap = fx.catalog.snapshot()
+            self.assertEqual(snap.folders[fid].full_path, f"{fx.vol}Archive/{nfc_name}/")
+
+            u = applier.undo(fx.catalog, applier.list_logs(fx.catalog)[0]["path"])
+            self.assertEqual(u["integrity"], "ok")
+            snap = fx.catalog.snapshot()
+            self.assertEqual(snap.folders[fid].full_path, f"{fx.vol}SSD/{nfc_name}/")
+        finally:
+            fx.cleanup()
