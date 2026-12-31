@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Relinking now works when the catalog holds accented names in decomposed form (such as "ā" stored as "a" plus an accent). It stopped with "changed during the update; nothing was written". Found and fixed by @aaizikovich in #1, thank you!
+
 ## 1.0.0
 
 First public release.
